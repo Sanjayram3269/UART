@@ -1,87 +1,97 @@
-# Cache-Aware Matrix Multiplication in C++
+# UART Transmitter and Receiver — Verilog RTL
 
-A systems-programming project comparing conventional row-major matrix multiplication with a cache-blocked implementation. It explores memory access patterns, spatial locality, loop ordering, and empirical performance measurement.
+A Verilog RTL exercise implementing an asynchronous serial UART transmitter (TX) and receiver (RX), with an 8N1 frame format and a self-checking loopback testbench.
 
-> **Reproducibility:** Performance varies with CPU, compiler, flags, operating system, and background load. Run the benchmark on your machine and use its CSV output as the source of truth. Do not treat figures from another environment as your own.
+> **Verification status:** RTL and testbench sources are included. A simulator was not available in the authoring environment, so no simulation pass count, timing closure, FPGA resource count, or hardware deployment is claimed. Run the commands below before describing the testbench as passing.
 
-## What it demonstrates
+## Features
 
-- Baseline triple-loop matrix multiplication.
-- Cache-blocked (tiled) matrix multiplication.
-- Row-major storage and contiguous inner-loop traversal.
-- Numerical comparison between implementations.
-- Repeated timing with median runtime and calculated speedup.
+- 8 data bits, no parity, 1 stop bit (8N1).
+- Parameterized clock cycles per serial bit (`CLKS_PER_BIT`).
+- Separate TX and RX finite-state machines.
+- Least-significant-bit-first data ordering.
+- RX start-bit midpoint validation to reject a false start.
+- Two-register synchronizer for the asynchronous RX input.
+- Status outputs: `tx_busy`, `tx_done`, `rx_valid`, and `framing_error`.
+- Loopback testbench with five byte patterns and VCD waveform output.
 
-## Algorithms
+## UART frame format
 
-For square matrices, the operation is `C[i,j] = sum_k A[i,k] * B[k,j]`.
+An idle UART line is logic 1. A frame contains a start bit (0), eight data bits (LSB first), and a stop bit (1). The testbench uses `CLKS_PER_BIT=16` as a simulation-friendly timing parameter; it represents clock cycles per bit, not a physical baud rate.
 
-1. **Baseline (i-j-k):** conventional triple-loop implementation.
-2. **Blocked (i-k-j):** processes tiles and updates contiguous output-row segments. The block size is configurable at compile time.
+For a real baud rate: `CLKS_PER_BIT = f_clk / baud_rate`. TX and RX must use compatible timing.
 
-Blocking creates opportunities to reuse matrix elements in cache. A tile size of 32 is a starting point; the best size depends on the processor and workload.
+## Repository structure
 
-## Build and run
-
-Requirements: GCC or Clang with C++17 support, GNU Make, and Bash for the helper script.
-
-```bash
-make
-./build/matmul_bench 512 5
+```text
+UART/
+├── rtl/uart_tx.v
+├── rtl/uart_rx.v
+├── tb/tb_uart_loopback.v
+├── .gitignore
+└── README.md
 ```
 
-Arguments are matrix dimension `N` and number of timed repetitions (default: 5).
+## Requirements and simulation
 
-Run the benchmark sweep:
-
-```bash
-chmod +x scripts/run_benchmarks.sh
-./scripts/run_benchmarks.sh
-```
-
-This generates `results/benchmark.csv` for dimensions 128, 256, 384, 512, and 768.
-
-Change the tile size:
+Install Icarus Verilog (`iverilog` and `vvp`), then run from the repository root:
 
 ```bash
-make clean
-make BLOCK=64
-./build/matmul_bench 512 5
+iverilog -g2012 -Wall -o uart_sim rtl/uart_tx.v rtl/uart_rx.v tb/tb_uart_loopback.v
+vvp uart_sim
 ```
 
-## Benchmark methodology
+The testbench sends `00`, `A5`, `3C`, `FF`, and `81` through TX and connects TX serial output directly to RX serial input. It prints a PASS/FAIL line per received byte and a final summary. The intended coverage is five byte round trips; the actual result must come from running the simulator.
 
-- Deterministic input matrices ensure both kernels use identical input.
-- Each kernel is warmed up before timing.
-- The optimized output is checked against the baseline.
-- Multiple timed samples are collected; the median is reported.
-- Speedup is baseline median runtime divided by blocked median runtime.
-- CSV fields include dimension, tile size, repetitions, median runtimes, speedup, and maximum absolute difference.
+The testbench writes `uart_loopback.vcd`. Inspect it with:
 
-For controlled experiments, document CPU model, compiler version, flags, OS, and power/performance mode. Close competing workloads and repeat the experiment. Hardware-counter analysis (for example cache misses) requires a supported profiler and is not part of this portable benchmark.
+```bash
+gtkwave uart_loopback.vcd
+```
 
-## Correctness and limitations
+## Transmitter interface
 
-This is a CPU software benchmark, not an FPGA/GPU implementation. It does not currently use MKL, AOCL, OpenMP, SIMD intrinsics, x86 assembly, or hardware performance counters. It demonstrates cache-aware loop organization, not a guaranteed cache-miss reduction or universal speedup.
+| Signal | Direction | Description |
+|---|---|---|
+| `clk` | Input | System clock |
+| `rst_n` | Input | Active-low asynchronous reset |
+| `tx_start` | Input | Starts a frame when TX is idle |
+| `tx_data[7:0]` | Input | Byte to transmit |
+| `tx_serial` | Output | UART serial line |
+| `tx_busy` | Output | High during a frame |
+| `tx_done` | Output | One-clock completion pulse |
 
-Floating-point accumulation order may lead to small numerical differences. The program reports maximum absolute difference and fails when it exceeds a scale-aware tolerance.
+## Receiver interface
 
-## Results
+| Signal | Direction | Description |
+|---|---|---|
+| `clk` | Input | System clock |
+| `rst_n` | Input | Active-low asynchronous reset |
+| `rx_serial` | Input | Asynchronous UART serial input |
+| `rx_data[7:0]` | Output | Last received byte |
+| `rx_valid` | Output | One-clock pulse on a valid frame |
+| `framing_error` | Output | One-clock pulse if stop bit is low |
 
-No machine-independent performance claim is embedded in this repository. Run the benchmark locally and commit `results/benchmark.csv` only with the hardware/compiler configuration used to generate it.
+## Design notes and limitations
+
+- A two-flop synchronizer reduces metastability propagation risk; it does not eliminate metastability.
+- The design uses clock cycles per bit as its timing parameter. For robust hardware use, derive counter widths from the parameter and add timing constraints for the intended clock and I/O.
+- This is an RTL design and testbench, not a completed FPGA board implementation. No LUT, flip-flop, Fmax, or power figures are claimed.
+- The provided loopback bench covers five byte patterns. It does not yet cover malformed start/stop bits, reset mid-frame, back-to-back frames at minimum gap, or randomized traffic.
+
+## Suggested verification extensions
+
+1. Add malformed stop-bit and false-start tests.
+2. Assert reset during each FSM state.
+3. Test consecutive frames and randomized data.
+4. Add assertions for one-cycle status pulses and TX busy behavior.
+5. Run synthesis with Yosys and report resource utilization for a named FPGA family.
+6. Run static timing analysis with a real clock constraint before reporting maximum frequency.
 
 ## Resume-ready description
 
-**Cache-Aware Matrix Multiplication | C++17**
-- Implemented baseline and cache-blocked matrix multiplication using tiled traversal and contiguous row-major memory access.
-- Added numerical validation and repeated timing with median-runtime and speedup reporting across configurable matrix sizes.
+**UART Transmitter–Receiver RTL Design & Verification | Verilog HDL**
+- Designed parameterized UART TX/RX modules using finite-state machines for 8N1 serial communication, including start-bit validation and asynchronous RX synchronization.
+- Developed a self-checking loopback testbench covering five byte patterns, with waveform generation for functional debugging.
 
-Only add numeric speedups to a resume after reproducing them on the machine you identify.
-
-## Future work
-
-- Compare additional loop orders and tile sizes.
-- Support rectangular matrices and edge tiles.
-- Add cachegrind/perf counters where supported.
-- Compare against a trusted BLAS implementation.
-- Explore SIMD, multithreading, and roofline-style analysis.
+Only state that all tests pass after running the simulation and observing the final testbench result.
